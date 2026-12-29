@@ -1,0 +1,106 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Clinic queue</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f8fc;--card:#fff;--ink:#14324a;--soft:#587287;--line:#d3e3ef;--blue:#1769aa}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1c28;--card:#172938;--ink:#e8f2f9;--soft:#9db4c6;--line:#2b4356;--blue:#3e94d6}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:16px}h1{font-size:1.4rem}h2{font-size:1.1rem}img{max-height:56px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}
+.slip{text-align:center;border:2px dashed var(--blue)}.big{font-size:5rem;font-weight:800;line-height:1.1;color:var(--blue)}
+input,select,button{font:inherit;width:100%;padding:12px;margin:5px 0;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+input[type=checkbox]{width:auto}button{background:var(--blue);color:#fff;border:0;font-weight:600;cursor:pointer}button:disabled{opacity:.5}
+button.alt{background:transparent;color:var(--blue);border:1px solid var(--blue)}.row{display:flex;gap:8px}small,.soft{color:var(--soft)}
+#toast{position:fixed;bottom:12px;left:12px;right:12px;background:var(--ink);color:var(--bg);padding:12px;border-radius:10px}#toast:empty{display:none}
+</style></head><body><main id="app">Loading…</main><div id="toast" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+// Paste your two PUBLIC values (Supabase > Project Settings > API). Never the service_role key.
+const URL_='https://YOUR-PROJECT.supabase.co', KEY='YOUR-ANON-KEY';
+const db=supabase.createClient(URL_,KEY), q=new URLSearchParams(location.search), app=document.getElementById('app');
+const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const toast=m=>{$('toast').textContent=m;clearTimeout(toast.t);toast.t=setTimeout(()=>$('toast').textContent='',5000)};
+const run=async p=>{const{data,error}=await p;if(error){toast(error.message);throw error}return data};
+const STATUS={available:'Available',arriving:'Arriving soon',delayed:'Delayed',break:'On break',unavailable:'Unavailable'};
+const time=t=>t?new Date(t).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}):'';
+const doc=(s,eta)=>STATUS[s]+(eta&&s!=='available'&&new Date(eta)>new Date()?', expected '+time(eta):'');
+const est=w=>w==null?'Not available yet':w===0?'You are next':'About '+w+' min';
+let subs={};const listen=(id,fn)=>subs[id]||(subs[id]=db.channel('doc:'+id).on('broadcast',{event:'changed'},fn).subscribe(s=>s==='SUBSCRIBED'&&fn()));
+const logo=u=>u&&/^https:/.test(u)?`<img src="${esc(u)}" alt="">`:'';
+
+async function registerPage(slug){
+ const c=await run(db.rpc('clinic_public',{p_slug:slug}));if(!c){app.textContent='Clinic not found. Check your link.';return}
+ app.innerHTML=`${logo(c.logo)}<h1>${esc(c.name)}</h1><p class="soft">${esc(c.address)} ${esc(c.phone)}</p>
+ <form class="card" id="f"><h2>Get your token</h2>
+ <input id="n" placeholder="Full name" required minlength="2" maxlength="60" autocomplete="name">
+ <input id="p" placeholder="10-digit mobile number" required pattern="[6-9][0-9]{9}" inputmode="numeric">
+ <select id="d">${(c.doctors||[]).map(d=>`<option value="${d.id}">${esc(d.name)}: ${doc(d.status,d.eta)}</option>`).join('')}</select>
+ <label><input type="checkbox" id="ok"> Send me queue updates on WhatsApp or SMS</label>
+ <p><small>Your name and number are used by this clinic to run today's queue. Contact the clinic to have them erased.</small></p>
+ <button ${c.open?'':'disabled'}>${c.open?'Get token':'Registration paused'}</button></form>`;
+ $('f').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;
+  try{const s=await run(db.rpc('register',{p_slug:slug,p_doctor:$('d').value,p_name:$('n').value,p_phone:$('p').value,p_consent:$('ok').checked}));location.search='?t='+s}catch{b.disabled=false}};
+}
+
+async function trackPage(secret){
+ const draw=async()=>{const t=await run(db.rpc('track',{p_secret:secret}));if(!t){app.textContent='This tracking link is not valid.';return}
+  const live=!t.expired&&(t.status==='waiting');
+  const msg={consulting:'It is your turn. Please go in now.',served:'Consultation complete.',skipped:'Your token was skipped. Please speak to reception.',cancelled:'This token is cancelled.'}[t.status];
+  app.innerHTML=`${logo(t.logo)}<h1>${esc(t.clinic)}</h1><div class="card slip"><div>${esc(t.name)}, your token</div><div class="big">${t.no}</div><div>${esc(t.doctor)}</div></div>
+  <div class="card" aria-live="polite">${t.expired?'<p>This token was for an earlier day.</p>':msg?`<h2>${msg}</h2>`:`<h2>${est(t.wait)}</h2><p>Patients ahead: <b>${t.ahead}</b><br>Now consulting: <b>${t.current??'none'}</b></p><small>Waiting time is an estimate, not an appointment time.</small>`}
+  <p>Doctor: ${doc(t.dstatus,t.eta)}</p></div>${live?'<button class="alt" id="x">Cancel my token</button>':''}<p class="soft">Clinic: ${esc(t.phone)}</p>`;
+  if(live)$('x').onclick=async()=>{if(confirm('Cancel your token?')){await run(db.rpc('cancel_mine',{p_secret:secret}));draw()}};
+  listen(t.doctor_id,draw)};
+ await draw();setInterval(draw,30000);
+}
+
+async function staffPage(){
+ const{data:{session}}=await db.auth.getSession();
+ if(!session){app.innerHTML=`<h1>Reception sign in</h1><form id="f"><input id="e" type="email" placeholder="Email" required><input id="w" type="password" placeholder="Password" required><button>Sign in</button></form>`;
+  $('f').onsubmit=async e=>{e.preventDefault();await run(db.auth.signInWithPassword({email:$('e').value,password:$('w').value}));staffPage()};return}
+ const mine=await run(db.from('staff').select('role,clinics(*)'));
+ if(!mine.length){app.textContent='This login is not linked to a clinic yet.';return}
+ const admin=mine[0].role==='admin';let c=mine[0].clinics,did,tab='queue',docs=[],list=[];
+ app.innerHTML=`<div class="row"><button class="alt" id="tq">Queue</button><button class="alt" id="ts">Settings</button><button class="alt" id="out">Sign out</button></div><div id="v"></div>`;
+ $('out').onclick=async()=>{await db.auth.signOut();location.reload()};$('tq').onclick=()=>{tab='queue';load()};$('ts').onclick=()=>{tab='set';settings()};
+ const load=async()=>{docs=await run(db.from('doctors').select('*').eq('clinic_id',c.id).order('name'));did=did||docs[0]?.id;docs.forEach(d=>listen(d.id,()=>tab==='queue'&&!['INPUT','SELECT'].includes(document.activeElement.tagName)&&!$('n')?.value&&!$('find')?.value&&load()));
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
+  list=await run(db.from('tokens').select('*').eq('doctor_id',did).eq('day',day).order('no'));if(tab==='queue')queue()};
+ const queue=()=>{const d=docs.find(x=>x.id===did),n=s=>list.filter(t=>t.status===s).length,cur=list.find(t=>t.status==='consulting'),nx=list.find(t=>t.status==='waiting');
+  $('v').innerHTML=`<select id="doc">${docs.map(x=>`<option value="${x.id}" ${x.id===did?'selected':''}>${esc(x.name)}</option>`).join('')}</select>
+  <div class="card slip">Now consulting<div class="big">${cur?.no??'–'}</div>Next: ${nx?.no??'none'}</div>
+  <p>Total ${list.length}, waiting ${n('waiting')}, consulting ${n('consulting')}, served ${n('served')}, skipped ${n('skipped')}, cancelled ${n('cancelled')}</p>
+  <button id="next">Call next</button>
+  <div class="card"><h2>Doctor status</h2><select id="st">${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${k===d.status?'selected':''}>${v}</option>`).join('')}</select>
+  <label>Expected arrival or return<input id="eta" type="time" value="${d.eta?new Date(d.eta).toTimeString().slice(0,5):''}"></label><button id="save">Update status</button></div>
+  <form class="card" id="walk"><h2>Assign token</h2><input id="n" placeholder="Name" required><input id="p" placeholder="Mobile" required pattern="[6-9][0-9]{9}"><label><input type="checkbox" id="ok"> Patient agrees to messages</label><button>Assign token</button></form>
+  <button class="alt" id="reg">${c.reg_open?'Pause':'Resume'} registration</button>
+  <input id="find" placeholder="Search name, number or token"><select id="fil"><option value="">All statuses</option>${['waiting','consulting','served','skipped','cancelled'].map(s=>`<option>${s}</option>`).join('')}</select><div id="list"></div>`;
+  const rows=()=>{const s=$('find').value.toLowerCase(),f=$('fil').value;let pos=0;
+   $('list').innerHTML=list.map(t=>{const p=t.status==='waiting'?++pos:0;if((f&&t.status!==f)||!`${t.no} ${t.name} ${t.phone}`.toLowerCase().includes(s))return'';
+    const b=(to,l)=>`<button class="alt" data-id="${t.id}" data-to="${to}">${l}</button>`;
+    const ahead=p-1+(cur?1:0),w=d.status==='available'?0:d.status!=='unavailable'&&new Date(d.eta)>new Date()?Math.ceil((new Date(d.eta)-Date.now())/6e4):null;
+    return`<div class="card"><b>${t.no} ${esc(t.name)}</b><br><a href="tel:${t.phone}">${t.phone}</a>, ${time(t.created_at)}, ${t.status}${p?`<br>Position ${p}, ${w==null?'no estimate':'about '+(ahead*d.mins+w)+' min'}`:''}<div class="row">${
+    t.status==='consulting'?b('served','Mark served')+b('skipped','Skip'):t.status==='waiting'?b('skipped','Skip')+b('cancelled','Cancel token'):t.status==='skipped'?b('waiting','Recall')+b('cancelled','Cancel token'):''}</div></div>`}).join('')||'<p class="soft">No patients to show.</p>'};
+  rows();$('find').oninput=$('fil').onchange=rows;
+  $('list').onclick=async e=>{const{id,to}=e.target.dataset;if(!to||(to==='cancelled'&&!confirm('Cancel this token?')))return;await run(db.rpc('set_status',{p_id:id,p_status:to}));load()};
+  $('doc').onchange=e=>{did=e.target.value;load()};
+  $('next').onclick=async e=>{if(cur&&!confirm('Mark token '+cur.no+' as served and call the next?'))return;e.target.disabled=true;try{await run(db.rpc('call_next',{p_doctor:did}))}finally{load()}};
+  $('save').onclick=async()=>{let eta=null;const v=$('eta').value;if(v){eta=new Date();eta.setHours(...v.split(':'),0,0)}
+   if($('st').value!=='available'&&eta&&eta<new Date())return toast('Expected time must be later than now');
+   await run(db.from('doctors').update({status:$('st').value,eta}).eq('id',did));toast('Status updated');load()};
+  $('walk').onsubmit=async e=>{e.preventDefault();const s=await run(db.rpc('register',{p_slug:c.slug,p_doctor:did,p_name:$('n').value,p_phone:$('p').value,p_consent:$('ok').checked}));await load();prompt('Token assigned. Tracking link:',location.pathname.replace(/^/,location.origin)+'?t='+s)};
+  $('reg').onclick=async()=>{if(!admin)return toast('Only an admin can pause registration');await run(db.from('clinics').update({reg_open:!c.reg_open}).eq('id',c.id));c.reg_open=!c.reg_open;queue()}};
+ const settings=()=>{const link=location.origin+location.pathname+'?c='+c.slug;
+  const F={name:'Clinic name',logo_url:'Logo image link (https)',address:'Address',phone:'Contact number',opens:'Opens',closes:'Closes',start_no:'First token of the day'};
+  $('v').innerHTML=`<div class="card">Patient registration link<br><a href="${esc(link)}">${esc(link)}</a></div>${admin?`
+  <form class="card" id="cf">${Object.entries(F).map(([k,l])=>`<label>${l}<input name="${k}" value="${esc(c[k])}" type="${k==='start_no'?'number':k==='opens'||k==='closes'?'time':'text'}"></label>`).join('')}
+  <label>Working days (0 = Sunday)<input name="days" value="${c.days}" pattern="[0-6](,[0-6])*"></label><label><input type="checkbox" name="notify" ${c.notify?'checked':''}> Send patient messages</label><button>Save settings</button></form>
+  ${[...docs,{id:'',name:'',mins:10}].map(d=>`<form class="card df" data-id="${d.id}"><input name="name" value="${esc(d.name)}" placeholder="New doctor name" required><label>Minutes per consultation<input name="mins" type="number" min="1" max="120" value="${d.mins}"></label><button>${d.id?'Save doctor':'Add doctor'}</button></form>`).join('')}`:'<p>Only an admin can change settings.</p>'}`;
+  if(!admin)return;
+  $('cf').onsubmit=async e=>{e.preventDefault();const o=Object.fromEntries(new FormData(e.target));o.notify=!!o.notify;o.days=o.days.split(',').map(Number);c=await run(db.from('clinics').update(o).eq('id',c.id).select().single());toast('Settings saved')};
+  document.querySelectorAll('.df').forEach(f=>f.onsubmit=async e=>{e.preventDefault();const o=Object.fromEntries(new FormData(f));await run(f.dataset.id?db.from('doctors').update(o).eq('id',f.dataset.id):db.from('doctors').insert({...o,clinic_id:c.id}));toast('Doctor saved');await load();settings()})};
+ await load();setInterval(()=>tab==='queue'&&!['INPUT','SELECT'].includes(document.activeElement.tagName)&&!$('n')?.value&&load(),30000);
+}
+addEventListener('offline',()=>toast('No internet. The queue shown may be out of date.'));
+if(KEY==='YOUR-ANON-KEY')app.textContent='Setup needed: add your Supabase URL and anon key in index.html.';
+else q.get('t')?trackPage(q.get('t')):q.get('c')?registerPage(q.get('c')):staffPage();
+</script></body></html>
